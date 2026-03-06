@@ -2290,6 +2290,10 @@ class TerminalController {
                     "surface_type": v2OrNull(surfaceUUID.flatMap { ws.panels[$0]?.panelType.rawValue }),
                     "is_browser_surface": v2OrNull(surfaceUUID.flatMap { ws.panels[$0]?.panelType == .browser })
                 ]
+                if let surfaceUUID, ws.panels[surfaceUUID]?.panelType == .terminal,
+                   let dir = ws.panelDirectories[surfaceUUID] {
+                    focused["directory"] = dir
+                }
             } else {
                 focused = [
                     "window_id": v2OrNull(windowId?.uuidString),
@@ -2324,6 +2328,10 @@ class TerminalController {
                         payload["is_browser_surface"] = v2OrNull(ws.panels[surfaceId]?.panelType == .browser)
                         payload["pane_id"] = v2OrNull(paneUUID?.uuidString)
                         payload["pane_ref"] = v2Ref(kind: .pane, uuid: paneUUID)
+                        if ws.panels[surfaceId]?.panelType == .terminal,
+                           let dir = ws.panelDirectories[surfaceId] {
+                            payload["directory"] = dir
+                        }
                     } else {
                         payload["surface_id"] = NSNull()
                         payload["surface_ref"] = NSNull()
@@ -2858,7 +2866,14 @@ class TerminalController {
         var workspaces: [[String: Any]] = []
         v2MainSync {
             workspaces = tabManager.tabs.enumerated().map { index, ws in
-                return [
+                var seen: Set<String> = []
+                var dirs: [String] = []
+                for panelId in ws.sidebarOrderedPanelIds() {
+                    if let dir = ws.panelDirectories[panelId], seen.insert(dir).inserted {
+                        dirs.append(dir)
+                    }
+                }
+                var item: [String: Any] = [
                     "id": ws.id.uuidString,
                     "ref": v2Ref(kind: .workspace, uuid: ws.id),
                     "index": index,
@@ -2866,6 +2881,10 @@ class TerminalController {
                     "selected": ws.id == tabManager.selectedTabId,
                     "pinned": ws.isPinned
                 ]
+                if !dirs.isEmpty {
+                    item["directories"] = dirs
+                }
+                return item
             }
         }
 
@@ -2891,6 +2910,17 @@ class TerminalController {
             cwd = nil
         }
 
+        let title: String?
+        if let raw = params["title"] {
+            guard let str = raw as? String else {
+                return .err(code: "invalid_params", message: "title must be a string", data: nil)
+            }
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            title = trimmed.isEmpty ? nil : trimmed
+        } else {
+            title = nil
+        }
+
         var newId: UUID?
         let shouldFocus = v2FocusAllowed()
         #if DEBUG
@@ -2903,6 +2933,9 @@ class TerminalController {
                 eagerLoadTerminal: !shouldFocus
             )
             newId = ws.id
+            if let title {
+                ws.setCustomTitle(title)
+            }
         }
         #if DEBUG
         let elapsedMs = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000.0
@@ -3656,6 +3689,9 @@ class TerminalController {
                     "index_in_pane": v2OrNull(indexInPaneByPanelId[panel.id]),
                     "selected_in_pane": v2OrNull(selectedInPaneByPanelId[panel.id])
                 ]
+                if panel.panelType == .terminal, let dir = ws.panelDirectories[panel.id] {
+                    item["directory"] = dir
+                }
                 return item
             }
 
@@ -4732,7 +4768,7 @@ class TerminalController {
             let surfaces: [[String: Any]] = tabs.enumerated().map { index, tab in
                 let panelId = ws.panelIdFromSurfaceId(tab.id)
                 let panel = panelId.flatMap { ws.panels[$0] }
-                return [
+                var item: [String: Any] = [
                     "id": v2OrNull(panelId?.uuidString),
                     "ref": v2Ref(kind: .surface, uuid: panelId),
                     "index": index,
@@ -4740,6 +4776,10 @@ class TerminalController {
                     "type": v2OrNull(panel?.panelType.rawValue),
                     "selected": tab.id == selectedTab?.id
                 ]
+                if let panelId, panel?.panelType == .terminal, let dir = ws.panelDirectories[panelId] {
+                    item["directory"] = dir
+                }
+                return item
             }
 
             let windowId = v2ResolveWindowId(tabManager: tabManager)
